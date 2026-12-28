@@ -80,6 +80,9 @@ func (c *conn) waitOnQuery(ctx context.Context, queryID string) error {
 			QueryExecutionId: aws.String(queryID),
 		})
 		if err != nil {
+			if ctx.Err() != nil {
+				return c.cancelQuery(ctx, queryID)
+			}
 			return err
 		}
 
@@ -97,15 +100,21 @@ func (c *conn) waitOnQuery(ctx context.Context, queryID string) error {
 
 		select {
 		case <-ctx.Done():
-			c.athena.StopQueryExecution(ctx, &athena.StopQueryExecutionInput{
-				QueryExecutionId: aws.String(queryID),
-			})
-
-			return ctx.Err()
+			return c.cancelQuery(ctx, queryID)
 		case <-time.After(c.pollFrequency):
 			continue
 		}
 	}
+}
+
+func (c *conn) cancelQuery(ctx context.Context, queryID string) error {
+	// The caller's context is already done. Bound the best-effort stop request separately.
+	stopCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	c.athena.StopQueryExecution(stopCtx, &athena.StopQueryExecutionInput{
+		QueryExecutionId: aws.String(queryID),
+	})
+	return ctx.Err()
 }
 
 func (c *conn) Prepare(query string) (driver.Stmt, error) {
